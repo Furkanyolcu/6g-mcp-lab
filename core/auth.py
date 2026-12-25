@@ -25,7 +25,9 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
+import sys
 import threading
 import time
 import urllib.parse
@@ -156,11 +158,11 @@ async def _buffer_body(receive):
     return body, replay
 
 
-async def _send_json(send, status: int, payload: dict) -> None:
+async def _send_json(send, status: int, payload: dict, extra_headers: tuple = ()) -> None:
     raw = json.dumps(payload).encode()
     await send({"type": "http.response.start", "status": status,
                 "headers": [(b"content-type", b"application/json"),
-                            (b"content-length", str(len(raw)).encode())]})
+                            (b"content-length", str(len(raw)).encode()), *extra_headers]})
     await send({"type": "http.response.body", "body": raw})
 
 
@@ -184,8 +186,20 @@ class AuthMiddleware:
         else:
             ok, reason = self._check_sacva(scope["method"], scope["path"], headers, body)
         if not ok:
-            return await _send_json(send, 401, {"error": reason})
+            self._log_rejection(scope, headers, reason)
+            scheme = "Bearer" if self.mode == "oauth" else "SACVA"
+            challenge = f'{scheme} error="{reason}"'.encode()
+            return await _send_json(send, 401, {"error": reason},
+                                    ((b"www-authenticate", challenge),))
         return await self.app(scope, receive, send)
+
+    def _log_rejection(self, scope, headers: dict, reason: str) -> None:
+        """Every 401 goes to stderr, so failed benchmark sessions can be explained."""
+        detail = ""
+        if self.mode == "sacva" and headers.get("x-sacva-ts", "").lstrip("-").isdigit():
+            detail = f" signature_age={time.time() - int(headers['x-sacva-ts']):.1f}s"
+        print(f"auth[{self.mode}] 401 {scope['method']} {scope['path']} {reason}{detail}",
+              file=sys.stderr, flush=True)
 
     def _check_oauth(self, headers: dict, body: bytes) -> tuple[bool, str]:
         auth = headers.get("authorization", "")
@@ -241,6 +255,12 @@ class AuthMiddleware:
 # Client side
 # --------------------------------------------------------------------------
 
+def rejection_reason(response: httpx2.Response) -> str:
+    """The error code of a 401 (from WWW-Authenticate), read without the body."""
+    match = re.search(r'error="([^"]+)"', response.headers.get("www-authenticate", ""))
+    return match.group(1) if match else "unauthorized"
+
+
 class SacvaAuth(httpx2.Auth):
     """Signs every HTTP request of an MCP session (including GET/DELETE)."""
 
@@ -253,6 +273,7 @@ class SacvaAuth(httpx2.Auth):
         self.ts_offset_s = ts_offset_s
         self.sign_ms = 0.0
         self.requests = 0
+        self.rejections: list[str] = []
 
     def auth_flow(self, request):
         start = time.perf_counter()
@@ -267,7 +288,9 @@ class SacvaAuth(httpx2.Auth):
         request.headers["X-SACVA-Sig"] = self.private_key.sign(message).hex()
         self.sign_ms += (time.perf_counter() - start) * 1000
         self.requests += 1
-        yield request
+        response = yield request
+        if response.status_code == 401:
+            self.rejections.append(rejection_reason(response))
 
 
 class BearerAuth(httpx2.Auth):
@@ -298,6 +321,7 @@ class OAuthClientCredentialsAuth(httpx2.Auth):
         self.token, self.expires_at = token, expires_at
         self.margin = refresh_margin_s
         self.token_ms, self.token_requests = 0.0, 0
+        self.rejections: list[str] = []
 
     def _token_request(self) -> httpx2.Request:
         body = urllib.parse.urlencode({"grant_type": "client_credentials", "scope": self.scope}).encode()
@@ -326,13 +350,16 @@ class OAuthClientCredentialsAuth(httpx2.Auth):
         request.headers["Authorization"] = f"Bearer {self.token}"
         response = yield request
         if response.status_code == 401:
+            self.rejections.append(rejection_reason(response))
             await response.aread()
             started = time.perf_counter()
             token_response = yield self._token_request()
             await token_response.aread()
             self._store(token_response, started)
             request.headers["Authorization"] = f"Bearer {self.token}"
-            yield request
+            response = yield request
+            if response.status_code == 401:
+                self.rejections.append(rejection_reason(response))
 
     def sync_auth_flow(self, request):
         request.read()
@@ -344,13 +371,16 @@ class OAuthClientCredentialsAuth(httpx2.Auth):
         request.headers["Authorization"] = f"Bearer {self.token}"
         response = yield request
         if response.status_code == 401:
+            self.rejections.append(rejection_reason(response))
             response.read()
             started = time.perf_counter()
             token_response = yield self._token_request()
             token_response.read()
             self._store(token_response, started)
             request.headers["Authorization"] = f"Bearer {self.token}"
-            yield request
+            response = yield request
+            if response.status_code == 401:
+                self.rejections.append(rejection_reason(response))
 
 
 def fetch_token(base_url: str, client_id: str | None, client_secret: str | None,

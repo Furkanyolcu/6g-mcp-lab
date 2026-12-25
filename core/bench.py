@@ -14,7 +14,7 @@ from core.keys import REPO_ROOT as REPO
 
 VARIANT_MODE = {"none": "none", "oauth_per_session": "oauth", "oauth_cached": "oauth", "sacva": "sacva"}
 FIELDS = ["profile", "variant", "slice", "calls", "run", "order", "ok",
-          "wall_ms", "cpu_ms", "auth_ms", "auth_requests", "session_ms", "error"]
+          "wall_ms", "cpu_ms", "auth_ms", "auth_requests", "auth_rejected", "session_ms", "error"]
 AGENT_TIMEOUT_S = 600
 
 

@@ -86,7 +86,11 @@ def main() -> None:
         for server in servers:
             server.terminate()
         for server in servers:
-            server.wait(timeout=10)
+            try:
+                server.wait(timeout=10)
+            except subprocess.TimeoutExpired:  # open keep-alive connections
+                server.kill()
+                server.wait()
 
     print(f"\nDone. Raw results: {out_path}")
     rel = out_path.relative_to(REPO) if out_path.is_relative_to(REPO) else out_path

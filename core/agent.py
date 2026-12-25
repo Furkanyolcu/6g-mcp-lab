@@ -8,6 +8,8 @@ single line "RESULT {json}" with:
   auth_ms        oauth: time spent on token requests (first one and refreshes)
                  sacva: time spent signing requests
   auth_requests  oauth: number of token requests; sacva: signed requests
+  auth_rejected  requests the server answered with 401 (oauth retries once
+                 with a new token; the reasons are appended to error)
   session_ms     the MCP session (connect, list_tools, tool calls, close)
 
 Environment: BASE_URL, AUTH_MODE (none|oauth|sacva), SLICE, CALLS,
@@ -58,8 +60,12 @@ async def run_session(base_url: str, mode: str, slice_name: str, calls: int,
                     await client.call_tool("request_bandwidth", {"mbps": 500})
     except BaseException as exc:  # noqa: BLE001 - report every failure as data
         cause = _root_cause(exc)
-        result = {"ok": False, "error": f"{type(cause).__name__}: {cause}"[:200]}
+        result = {"ok": False, "error": f"{type(cause).__name__}: {cause}"}
     elapsed_ms = (time.perf_counter() - wall_start) * 1000
+    rejections = auth.rejections if auth is not None else []
+    if rejections:
+        result["error"] = f"{result['error']} [401: {', '.join(rejections)}]".strip()
+    result["error"] = result["error"][:200]
 
     if mode == "oauth":
         auth_ms, auth_requests = auth.token_ms, auth.token_requests
@@ -73,6 +79,7 @@ async def run_session(base_url: str, mode: str, slice_name: str, calls: int,
         "cpu_ms": round((time.process_time() - cpu_start) * 1000, 3),
         "auth_ms": round(auth_ms, 3),
         "auth_requests": auth_requests,
+        "auth_rejected": len(rejections),
         "session_ms": round(elapsed_ms, 3),
     }
 
