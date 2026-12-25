@@ -6,7 +6,7 @@
 
 ## English
 
-Reproducible testbed comparing **3 authentication schemes** (`none`, `oauth`, and `sacva` using **Ed25519** signatures with **6G network-slice binding**) for **MCP (Model Context Protocol)** AI agents across **4 emulated 6G network profiles** (`ideal`, `cell_edge`, `congested`, `ntn`) and **3 network slices** (`urllc`, `embb`, `mmtc`).
+Reproducible testbed comparing **3 authentication schemes** (`none`, `oauth`, and `sacva` using **Ed25519** signatures with **6G network-slice binding**) for **MCP (Model Context Protocol)** AI agents across **4 emulated 6G network profiles** (`ideal`, `cell_edge`, `congested`, `ntn`) and **3 network slices** (`urllc`, `embb`, `mmtc`), including security validation tests against missing credentials, tampered slice headers, and stale timestamps.
 
 ### Repository Structure
 ```text
@@ -20,7 +20,8 @@ Reproducible testbed comparing **3 authentication schemes** (`none`, `oauth`, an
 │   ├── server_ed.py
 │   ├── agent_ed.py
 │   ├── proxy.py
-│   └── benchmark_ed.py
+│   ├── benchmark_ed.py
+│   └── security_tests.py     # Security validation suite (missing auth, tampering, stale TS)
 ├── pi/                       # Two-device benchmark (Host + Raspberry Pi 4)
 │   ├── mac_all_in_one.py     # Hosts all 3 auth servers & 12 profile proxies (9000–9011)
 │   ├── agent_ed.py
@@ -28,7 +29,8 @@ Reproducible testbed comparing **3 authentication schemes** (`none`, `oauth`, an
 │   └── requirements-pi.txt
 └── results/
     ├── results_ed25519.csv   # Single-machine Docker results (240 runs, n=20)
-    └── results_pi4.csv       # Real Raspberry Pi 4 + Ethernet results (720 runs, n=20)
+    ├── results_pi4.csv       # Real Raspberry Pi 4 + Ethernet results (720 runs, n=20)
+    └── security_results.csv  # Security validation results (12 test cases)
 ```
 
 ### Prerequisites
@@ -74,7 +76,21 @@ Outputs `~/6g-mcp-agent/results_pi4.csv` (720 runs). Copy it back with `scp`:
 scp <PI_USER>@<PI_IP>:~/6g-mcp-agent/results_pi4.csv ./results/
 ```
 
-### Reference Results (Raspberry Pi 4 4 GB, Ethernet `0.86 ms` avg RTT, `n=20` × 3 slices)
+### 3. Security Validation Tests
+Validates authentication enforcement against missing credentials, tampered 6G network-slice headers, and stale timestamps (60 s old) without modifying server code:
+```bash
+docker compose --profile local run --rm benchmark-local python security_tests.py
+```
+Outputs `local/security_results.csv` (move to `results/` to match the repository layout).
+
+| Scenario | `none` | `oauth` | `sacva` (Ed25519 + slice) |
+| :--- | :---: | :---: | :---: |
+| `missing_auth` | Passed | Blocked (`401`, `0.74 ms`) | **Blocked (`401`, `1.66 ms`)** |
+| `tampered_slice` (`mmtc` → `urllc`) | Passed | Passed | **Blocked (`401`, `1.32 ms`)** |
+| `stale_timestamp` (60 s old) | Passed | Passed | **Blocked (`401`, `0.74 ms`)** |
+| `valid_request` (control) | Passed | Passed | **Passed** |
+
+### Reference Performance Results (Raspberry Pi 4 4 GB, Ethernet `0.86 ms` avg RTT, `n=20` × 3 slices)
 
 | 6G Profile | `none` (Wall / CPU) | `oauth` (Wall / CPU) | `sacva` (Wall / CPU) | `sacva` vs. `oauth` |
 | :--- | :--- | :--- | :--- | :--- |
@@ -89,7 +105,7 @@ scp <PI_USER>@<PI_IP>:~/6g-mcp-agent/results_pi4.csv ./results/
 
 ## Türkçe
 
-Bu depo, **MCP (Model Context Protocol)** kullanan AI ajanların **4 farklı 6G ağ profili** (`ideal`, `cell_edge`, `congested`, `ntn`) ve **3 ağ dilimi** (`urllc`, `embb`, `mmtc`) altında **3 kimlik doğrulama yöntemini** (`none`, `oauth` ve **Ed25519 + dilim bağlı `sacva`**) karşılaştırmak için hazırlanmış tekrar üretilebilir bir test ortamıdır.
+Bu depo, **MCP (Model Context Protocol)** kullanan AI ajanların **4 farklı 6G ağ profili** (`ideal`, `cell_edge`, `congested`, `ntn`) ve **3 ağ dilimi** (`urllc`, `embb`, `mmtc`) altında **3 kimlik doğrulama yöntemini** (`none`, `oauth` ve **Ed25519 + dilim bağlı `sacva`**) karşılaştırmak için hazırlanmış tekrar üretilebilir bir test ortamıdır. Performans ölçümlerinin yanı sıra eksik kimlik, kurcalanmış dilim başlığı ve süresi dolmuş zaman damgası doğrulama testlerini içerir.
 
 ### Klasör Yapısı
 ```text
@@ -103,7 +119,8 @@ Bu depo, **MCP (Model Context Protocol)** kullanan AI ajanların **4 farklı 6G 
 │   ├── server_ed.py
 │   ├── agent_ed.py
 │   ├── proxy.py
-│   └── benchmark_ed.py
+│   ├── benchmark_ed.py
+│   └── security_tests.py     # Güvenlik doğrulama testleri
 ├── pi/                       # İki cihazlı test (Ana Makine + Raspberry Pi 4)
 │   ├── mac_all_in_one.py     # 3 auth sunucusunu ve 12 proxy portunu (9000–9011) açar
 │   ├── agent_ed.py
@@ -111,7 +128,8 @@ Bu depo, **MCP (Model Context Protocol)** kullanan AI ajanların **4 farklı 6G 
 │   └── requirements-pi.txt
 └── results/
     ├── results_ed25519.csv   # Tek bilgisayar Docker sonuçları (240 ölçüm, n=20)
-    └── results_pi4.csv       # Gerçek Raspberry Pi 4 + Ethernet sonuçları (720 ölçüm, n=20)
+    ├── results_pi4.csv       # Gerçek Raspberry Pi 4 + Ethernet sonuçları (720 ölçüm, n=20)
+    └── security_results.csv  # Güvenlik doğrulama sonuçları (12 test)
 ```
 
 ### Ön Gereksinimler
@@ -157,7 +175,21 @@ Sonuçlar `~/6g-mcp-agent/results_pi4.csv` dosyasına kaydedilir (720 ölçüm).
 scp <PI_USER>@<PI_IP>:~/6g-mcp-agent/results_pi4.csv ./results/
 ```
 
-### Referans Bulgular (Raspberry Pi 4 4 GB, Ethernet `0.86 ms` ort. RTT, `n=20` × 3 dilim)
+### 3. Güvenlik Doğrulama Testleri
+Sunucu kodunu değiştirmeden eksik kimlik, kurcalanmış 6G ağ dilimi başlığı ve süresi dolmuş zaman damgası (60 sn) senaryolarını test eder:
+```bash
+docker compose --profile local run --rm benchmark-local python security_tests.py
+```
+Sonuçlar `local/security_results.csv` dosyasına kaydedilir.
+
+| Senaryo | `none` | `oauth` | `sacva` (Ed25519 + dilim) |
+| :--- | :---: | :---: | :---: |
+| `missing_auth` | Geçti | Engellendi (`401`, `0.74 ms`) | **Engellendi (`401`, `1.66 ms`)** |
+| `tampered_slice` (`mmtc` → `urllc`) | Geçti | Geçti | **Engellendi (`401`, `1.32 ms`)** |
+| `stale_timestamp` (60 sn eski) | Geçti | Geçti | **Engellendi (`401`, `0.74 ms`)** |
+| `valid_request` (kontrol) | Geçti | Geçti | **Geçti** |
+
+### Referans Performans Bulguları (Raspberry Pi 4 4 GB, Ethernet `0.86 ms` ort. RTT, `n=20` × 3 dilim)
 
 | 6G Profili | `none` (Süre / CPU) | `oauth` (Süre / CPU) | `sacva` (Süre / CPU) | `sacva` vs. `oauth` |
 | :--- | :--- | :--- | :--- | :--- |
