@@ -1,6 +1,8 @@
 """Helpers shared by the Mode A and Mode B benchmarks."""
+import csv
 import json
 import os
+import random
 import socket
 import statistics
 import subprocess
@@ -11,7 +13,7 @@ from core.auth import fetch_token
 from core.keys import REPO_ROOT as REPO
 
 VARIANT_MODE = {"none": "none", "oauth_per_session": "oauth", "oauth_cached": "oauth", "sacva": "sacva"}
-FIELDS = ["profile", "variant", "slice", "calls", "run", "ok",
+FIELDS = ["profile", "variant", "slice", "calls", "run", "order", "ok",
           "wall_ms", "cpu_ms", "auth_ms", "auth_requests", "session_ms", "error"]
 AGENT_TIMEOUT_S = 600
 
@@ -66,6 +68,57 @@ def run_agent(base_url: str, mode: str, slice_name: str, calls: int,
             return result
     tail = (out.stderr.strip().splitlines() or ["no output"])[-1]
     return {"ok": False, "error": tail[:200]}
+
+
+def run_matrix(*, profile_names: list[str], variants: list[str], slices: list[str],
+               calls_list: list[int], runs: int, url_for, out_path,
+               identity: dict | None, on_profile=None, seed: int = 0, warmup: int = 1) -> None:
+    """Run every (profile, slice, calls) cell with the variants interleaved.
+
+    Within each repetition the variants run in a fresh random order, so a
+    slow drift on the host (other load, memory pressure, thermal limits)
+    spreads over all variants instead of biasing whichever ran in that
+    block. `order` in the CSV is the position of the session in its
+    repetition. `warmup` discarded sessions per variant precede each profile.
+
+    url_for(variant, profile) -> base URL of the server for that variant.
+    on_profile(profile) is called before a profile starts (to reshape links).
+    """
+    rng = random.Random(seed)
+    with open(out_path, "w", newline="", encoding="utf-8") as f:
+        csv.DictWriter(f, fieldnames=FIELDS).writeheader()
+
+    for prof in profile_names:
+        if on_profile:
+            on_profile(prof)
+        caches = {v: TokenCache(identity, url_for(v, prof)) for v in variants if v == "oauth_cached"}
+
+        def session(variant: str, slice_name: str, calls: int) -> dict:
+            cache = caches.get(variant)
+            token = cache.get(slice_name) if cache else None
+            return run_agent(url_for(variant, prof), VARIANT_MODE[variant], slice_name, calls, token)
+
+        for _ in range(warmup):
+            for variant in variants:
+                session(variant, slices[0], calls_list[0])
+
+        for slice_name in slices:
+            for calls in calls_list:
+                rows: dict[str, list[dict]] = {v: [] for v in variants}
+                for run in range(1, runs + 1):
+                    order = variants[:]
+                    rng.shuffle(order)
+                    for pos, variant in enumerate(order, 1):
+                        rows[variant].append({"profile": prof, "variant": variant,
+                                              "slice": slice_name, "calls": calls, "run": run,
+                                              "order": pos, **session(variant, slice_name, calls)})
+                with open(out_path, "a", newline="", encoding="utf-8") as f:
+                    writer = csv.DictWriter(f, fieldnames=FIELDS, extrasaction="ignore")
+                    for variant in variants:
+                        writer.writerows(rows[variant])
+                for variant in variants:
+                    summarize(f"{prof:9s} | {variant:17s} | {slice_name:5s} | calls {calls:3d}",
+                              rows[variant])
 
 
 def summarize(label: str, rows: list[dict]) -> None:

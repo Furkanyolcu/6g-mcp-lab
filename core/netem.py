@@ -124,17 +124,21 @@ def clear(dev: str, ifb: str | None = None) -> None:
         _run(["tc", "qdisc", "del", "dev", ifb, "root"], check=False)
 
 
-def shape_loopback(port: int, profile_name: str, mtu: int = 1500) -> dict:
-    """Single machine: agent and server talk over lo on `port`.
+def shape_loopback(ports: int | list[int], profile_name: str, mtu: int = 1500) -> dict:
+    """Single machine: agent and server(s) talk over lo on `ports`.
 
     Every packet crosses lo's egress exactly once, so one tree on lo shapes
     both directions: dport == port is uplink, sport == port is downlink.
+    Each port gets its own classes, so the servers never share a rate limit.
     """
     prof = profiles.get(profile_name)
     clear("lo")
     _run(["ip", "link", "set", "lo", "mtu", str(mtu)])
     _disable_offloads("lo")
-    _build_tree("lo", [("dport", port, prof["uplink"]), ("sport", port, prof["downlink"])])
+    rules = []
+    for port in [ports] if isinstance(ports, int) else ports:
+        rules += [("dport", port, prof["uplink"]), ("sport", port, prof["downlink"])]
+    _build_tree("lo", rules)
     return prof
 
 

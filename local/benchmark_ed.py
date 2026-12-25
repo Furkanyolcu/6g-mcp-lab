@@ -1,7 +1,10 @@
 """Mode A: single-machine benchmark.
 
-Agent and server run in one container and talk over the loopback link,
+Agent and servers run in one container and talk over the loopback link,
 which tc/netem shapes with the selected 6G profile (needs NET_ADMIN).
+One server per auth mode runs for the whole benchmark (none :8000,
+oauth :8001, sacva :8002), so the variants can be interleaved: within each
+repetition they run in a fresh random order (see core.bench.run_matrix).
 
 Variants:
   none               no authentication
@@ -17,10 +20,11 @@ Environment (all optional):
   CALLS     tool calls per session, comma list, default: 2,20
   RUNS      repetitions per cell, default: 20
   SLICE     default: urllc
+  SEED      seed of the variant order, default: 0
+  WARMUP    discarded sessions per variant before each profile, default: 1
   OUT       default: results/local_docker.csv
   NETEM     set to 0 to skip tc/netem (no shaping, for debugging only)
 """
-import csv
 import os
 import subprocess
 import sys
@@ -30,12 +34,10 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 
 from core import netem, profiles  # noqa: E402
-from core.bench import (FIELDS, VARIANT_MODE, TokenCache, env_list,  # noqa: E402
-                        run_agent, summarize, wait_for_port)
+from core.bench import VARIANT_MODE, env_list, run_matrix, wait_for_port  # noqa: E402
 from core.keys import load_agent_identity  # noqa: E402
 
-PORT = 8000
-BASE_URL = f"http://127.0.0.1:{PORT}"
+BASE_PORT = 8000
 
 
 def main() -> None:
@@ -53,45 +55,42 @@ def main() -> None:
 
     identity = load_agent_identity() if any(VARIANT_MODE[v] != "none" for v in variants) else None
     modes = [m for m in profiles.AUTH_MODES if any(VARIANT_MODE[v] == m for v in variants)]
+    port_of = {mode: BASE_PORT + i for i, mode in enumerate(profiles.AUTH_MODES)}
     total = len(profile_names) * len(variants) * len(calls_list) * runs
     print(f"Mode A benchmark: {len(profile_names)} profiles x {len(variants)} variants x "
-          f"calls {calls_list} x {runs} runs = {total} sessions | netem={'on' if use_netem else 'OFF'}\n")
+          f"calls {calls_list} x {runs} runs = {total} sessions, variants interleaved | "
+          f"netem={'on' if use_netem else 'OFF'}\n")
 
-    with out_path.open("w", newline="", encoding="utf-8") as f:
-        csv.DictWriter(f, fieldnames=FIELDS).writeheader()
+    servers = []
+    try:
+        for mode in modes:
+            servers.append(subprocess.Popen(
+                [sys.executable, "-m", "core.server"], cwd=REPO,
+                env={**os.environ, "AUTH_MODE": mode, "HOST": "127.0.0.1",
+                     "PORT": str(port_of[mode])}))
+        for mode in modes:
+            wait_for_port(port_of[mode])
 
-    for mode in modes:
-        server = subprocess.Popen([sys.executable, "-m", "core.server"], cwd=REPO,
-                                  env={**os.environ, "AUTH_MODE": mode, "HOST": "127.0.0.1",
-                                       "PORT": str(PORT)})
-        try:
-            wait_for_port(PORT)
-            for prof in profile_names:
-                if use_netem:
-                    netem.shape_loopback(PORT, prof)
-                try:
-                    for variant in [v for v in variants if VARIANT_MODE[v] == mode]:
-                        cache = TokenCache(identity, BASE_URL) if variant == "oauth_cached" else None
-                        for calls in calls_list:
-                            rows = []
-                            for run in range(1, runs + 1):
-                                token = cache.get(slice_name) if cache else None
-                                result = run_agent(BASE_URL, mode, slice_name, calls, token)
-                                rows.append({"profile": prof, "variant": variant, "slice": slice_name,
-                                             "calls": calls, "run": run, **result})
-                            with out_path.open("a", newline="", encoding="utf-8") as f:
-                                writer = csv.DictWriter(f, fieldnames=FIELDS, extrasaction="ignore")
-                                writer.writerows(rows)
-                            summarize(f"{prof:9s} | {variant:17s} | calls {calls:3d}", rows)
-                finally:
-                    if use_netem:
-                        netem.clear("lo")
-        finally:
+        def on_profile(prof: str) -> None:
+            if use_netem:
+                netem.shape_loopback([port_of[m] for m in modes], prof)
+
+        run_matrix(profile_names=profile_names, variants=variants, slices=[slice_name],
+                   calls_list=calls_list, runs=runs, out_path=out_path, identity=identity,
+                   url_for=lambda v, _prof: f"http://127.0.0.1:{port_of[VARIANT_MODE[v]]}",
+                   on_profile=on_profile, seed=int(os.getenv("SEED", "0")),
+                   warmup=int(os.getenv("WARMUP", "1")))
+    finally:
+        if use_netem:
+            netem.clear("lo")
+        for server in servers:
             server.terminate()
+        for server in servers:
             server.wait(timeout=10)
 
     print(f"\nDone. Raw results: {out_path}")
-    print(f"Summary with 95% CIs: python analysis/summarize.py {out_path.relative_to(REPO) if out_path.is_relative_to(REPO) else out_path}")
+    rel = out_path.relative_to(REPO) if out_path.is_relative_to(REPO) else out_path
+    print(f"Summary with 95% CIs: python analysis/summarize.py {rel}")
 
 
 if __name__ == "__main__":

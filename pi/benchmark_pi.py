@@ -10,9 +10,13 @@ Environment (all optional except MAC_IP):
   RUNS      default: 20
   SLICES    default: urllc. In this testbed the slice does not change the
             network conditions, so extra slices only add repetitions.
+  SEED      seed of the variant order, default: 0
+  WARMUP    discarded sessions per variant before each profile, default: 1
   OUT       default: results/pi_results.csv
+
+Variants run interleaved, in a fresh random order in every repetition
+(see core.bench.run_matrix).
 """
-import csv
 import os
 import sys
 from pathlib import Path
@@ -22,7 +26,7 @@ sys.path.insert(0, str(REPO))
 
 from core import profiles  # noqa: E402
 from core.keys import load_agent_identity  # noqa: E402
-from core.bench import FIELDS, VARIANT_MODE, TokenCache, env_list, run_agent, summarize  # noqa: E402
+from core.bench import VARIANT_MODE, env_list, run_matrix  # noqa: E402
 
 
 def main() -> None:
@@ -40,27 +44,12 @@ def main() -> None:
     identity = load_agent_identity() if any(VARIANT_MODE[v] != "none" for v in variants) else None
     total = len(profile_names) * len(variants) * len(slices) * len(calls_list) * runs
     print(f"Mode B benchmark: {len(profile_names)} profiles x {len(variants)} variants x "
-          f"{len(slices)} slices x calls {calls_list} x {runs} runs = {total} sessions\n")
+          f"{len(slices)} slices x calls {calls_list} x {runs} runs = {total} sessions, variants interleaved\n")
 
-    with out_path.open("w", newline="", encoding="utf-8") as f:
-        csv.DictWriter(f, fieldnames=FIELDS).writeheader()
-
-    for prof in profile_names:
-        for variant in variants:
-            mode = VARIANT_MODE[variant]
-            base_url = f"http://{mac_ip}:{port_of[(mode, prof)]}"
-            cache = TokenCache(identity, base_url) if variant == "oauth_cached" else None
-            for slice_name in slices:
-                for calls in calls_list:
-                    rows = []
-                    for run in range(1, runs + 1):
-                        token = cache.get(slice_name) if cache else None
-                        result = run_agent(base_url, mode, slice_name, calls, token)
-                        rows.append({"profile": prof, "variant": variant, "slice": slice_name,
-                                     "calls": calls, "run": run, **result})
-                    with out_path.open("a", newline="", encoding="utf-8") as f:
-                        csv.DictWriter(f, fieldnames=FIELDS, extrasaction="ignore").writerows(rows)
-                    summarize(f"{prof:9s} | {variant:17s} | {slice_name:5s} | calls {calls:3d}", rows)
+    run_matrix(profile_names=profile_names, variants=variants, slices=slices,
+               calls_list=calls_list, runs=runs, out_path=out_path, identity=identity,
+               url_for=lambda v, prof: f"http://{mac_ip}:{port_of[(VARIANT_MODE[v], prof)]}",
+               seed=int(os.getenv("SEED", "0")), warmup=int(os.getenv("WARMUP", "1")))
 
     print(f"\nDone. Raw results: {out_path}")
 
