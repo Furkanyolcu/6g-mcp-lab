@@ -138,25 +138,34 @@ def shape_loopback(port: int, profile_name: str, mtu: int = 1500) -> dict:
     return prof
 
 
-def shape_ports(iface: str, port_profiles: dict[int, str], ifb: str = "ifb0") -> None:
+def shape_ports(iface: str, port_profiles: dict[int, str], ifb: str = "ifb0") -> bool:
     """Two devices: the server host shapes each listening port.
 
     Downlink (server -> agent) on the interface's egress, matched by source
     port; uplink (agent -> server) on its ingress, redirected to an IFB
     device and matched by destination port.
+
+    Returns False if the kernel has no IFB support: then only the downlink
+    is shaped and the caller must say so, because RTTs are about halved.
     """
     clear(iface, ifb)
     _disable_offloads(iface)
     _build_tree(iface, [("sport", port, profiles.get(name)["downlink"])
                         for port, name in port_profiles.items()])
-    _run(["ip", "link", "add", ifb, "type", "ifb"], check=False)
-    _run(["ip", "link", "set", ifb, "up"])
-    _run(["tc", "qdisc", "add", "dev", iface, "handle", "ffff:", "ingress"])
-    _run(["tc", "filter", "add", "dev", iface, "parent", "ffff:", "protocol", "ip",
-          "u32", "match", "u32", "0", "0", "action", "mirred", "egress", "redirect",
-          "dev", ifb])
-    _build_tree(ifb, [("dport", port, profiles.get(name)["uplink"])
-                      for port, name in port_profiles.items()])
+    try:
+        _run(["ip", "link", "add", ifb, "type", "ifb"], check=False)
+        _run(["ip", "link", "set", ifb, "up"])
+        _run(["tc", "qdisc", "add", "dev", iface, "handle", "ffff:", "ingress"])
+        _run(["tc", "filter", "add", "dev", iface, "parent", "ffff:", "protocol", "ip",
+              "u32", "match", "u32", "0", "0", "action", "mirred", "egress", "redirect",
+              "dev", ifb])
+        _build_tree(ifb, [("dport", port, profiles.get(name)["uplink"])
+                          for port, name in port_profiles.items()])
+    except NetemError as exc:
+        _run(["tc", "qdisc", "del", "dev", iface, "ingress"], check=False)
+        print(f"netem: uplink NOT shaped (no IFB support?): {exc}", file=sys.stderr)
+        return False
+    return True
 
 
 def describe(dev: str) -> str:

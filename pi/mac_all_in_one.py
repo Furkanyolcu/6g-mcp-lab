@@ -42,8 +42,10 @@ def main() -> None:
 
     iface = os.getenv("NETEM_IFACE", "eth0")
     if os.getenv("NETEM", "1") != "0":
-        netem.shape_ports(iface, {port: prof for port, (_, prof) in pmap.items()})
-        shaping = f"tc/netem on {iface} (downlink egress, uplink ingress via ifb0)"
+        both = netem.shape_ports(iface, {port: prof for port, (_, prof) in pmap.items()})
+        shaping = (f"tc/netem on {iface} (downlink egress, uplink ingress via ifb0)" if both else
+                   f"WARNING: tc/netem on {iface} downlink ONLY (no IFB); RTTs are about half "
+                   "of the profile values, do not use these results as-is")
     else:
         shaping = "DISABLED (NETEM=0)"
 
