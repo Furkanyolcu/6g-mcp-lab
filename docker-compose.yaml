@@ -1,0 +1,21 @@
+services:
+  testbed-pi:
+    build: .
+    image: 6g-mcp-server
+    working_dir: /app/pi
+    ports:
+      - "9000-9011:9000-9011"
+    volumes:
+      - ./:/app
+    command: python mac_all_in_one.py
+
+  benchmark-local:
+    build: .
+    image: 6g-mcp-server
+    profiles: ["local"]
+    working_dir: /app/local
+    cpus: 1.0
+    mem_limit: 1g
+    volumes:
+      - ./:/app
+    command: python benchmark_ed.py

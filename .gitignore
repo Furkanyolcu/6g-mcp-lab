@@ -1,0 +1,16 @@
+# Kriptografik anahtarlar (gizli tutulmalı)
+*.pem
+
+# Ortam değişkenleri / API anahtarları
+.env
+
+# Python önbellek ve sanal ortam
+__pycache__/
+*.pyc
+*.pyo
+mcp-agent-env/
+.venv/
+
+# İşletim sistemi ve editör dosyaları
+.DS_Store
+.vscode/
